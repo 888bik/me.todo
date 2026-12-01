@@ -303,6 +303,13 @@ class App:
         remind = todo.get("remind_at")
         if not repeat or not remind:
             return None
+        # A source spawns at most one next instance: checking it again after
+        # an uncheck must not duplicate the instance that is already waiting.
+        spawned_id = todo.get("spawned_id")
+        if spawned_id:
+            for existing in self.todos:
+                if existing["id"] == spawned_id:
+                    return existing
         anchor = store.parse_dt(todo.get("repeat_base") or remind)
         if anchor is None:
             return None
@@ -325,6 +332,7 @@ class App:
         old_remind = store.parse_dt(todo.get("remind_at"))
         if old_due is not None and old_remind is not None:
             new["due_at"] = (old_due + (following - old_remind)).isoformat(timespec="seconds")
+        todo["spawned_id"] = new["id"]
         self.todos.append(new)
         return new
 

@@ -30,6 +30,19 @@ def dpi_scale(root):
     return max(1.0, min(2.5, factor))
 
 
+def dpi_ratio(root):
+    """Logical-to-physical geometry ratio from the actual screen DPI.
+
+    Tk scaling (dpi_scale) is points-based (72 points per inch) and is only
+    for ``tk scaling``; window geometry needs pixels per inch, where 96 is
+    100% scaling.
+    """
+    try:
+        return float(root.winfo_fpixels("1i")) / 96.0
+    except Exception:
+        return 1.0
+
+
 def _apply_dpi_scaling(root):
     factor = dpi_scale(root)
     try:

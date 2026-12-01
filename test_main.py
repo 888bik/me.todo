@@ -886,6 +886,25 @@ class TodoAppTests(PluginTestCase):
         self.assertTrue(store.load_todos(self.dir)[0]["done"])
         self.assertEqual(self.app.list()[0]["done"], True)
 
+    def test_repeating_todo_spawns_only_once_across_retoggles(self):
+        past = (datetime.now().astimezone() - timedelta(days=1)).isoformat(timespec="seconds")
+        todo = self.app.add("每天开会", remind_at=past, repeat={"type": "daily"})
+
+        with mock.patch("main.sticky_window.refresh"):
+            self.app.toggle(todo["id"])
+            self.app.toggle(todo["id"])
+            self.app.toggle(todo["id"])
+            self.app.toggle(todo["id"])
+            self.app.toggle(todo["id"])
+
+        loaded = store.load_todos(self.dir)
+        self.assertEqual(len(loaded), 2)
+        self.assertEqual(len([item for item in loaded if item["done"]]), 1)
+        self.assertEqual(len([item for item in loaded if not item["done"]]), 1)
+        source = [item for item in loaded if item["id"] == todo["id"]][0]
+        spawned = [item for item in loaded if not item["done"]][0]
+        self.assertEqual(source["spawned_id"], spawned["id"])
+
     def test_delete_removes_and_persists(self):
         todo = self.app.add("买牛奶")
 

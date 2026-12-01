@@ -45,9 +45,32 @@ class ViewGeometryTests(unittest.TestCase):
 
         self.assertTrue(root.wm_geometry().startswith("480x500"))
 
+    def test_offscreen_position_is_clamped_onto_the_primary_screen(self):
+        root = _tk_root()
+        self.addCleanup(root.destroy)
+        controller = _Controller([])
+        controller.get_config = lambda: {
+            "window_x": 2600, "window_y": 1500,
+            "window_width": 200, "window_height": 200,
+        }
+        with mock.patch.object(root, "winfo_screenwidth", return_value=1536), \
+                mock.patch.object(root, "winfo_screenheight", return_value=864):
+            window = sticky_window._StickyWindow(
+                root, queue.Queue(), controller, {"transparency": 100}
+            )
+            window._dispatch(("show", True))
+            root.update()
+
+        x, y = root.winfo_x(), root.winfo_y()
+        width, height = root.winfo_width(), root.winfo_height()
+        self.assertLess(x, 1536)
+        self.assertGreater(x + width, 0)
+        self.assertLess(y, 864)
+        self.assertGreater(y + height, 0)
+
 
 class DpiScalingTests(unittest.TestCase):
-    def test_factor_uses_actual_dpi_and_clamps(self):
+    def test_tk_scaling_uses_points_per_inch(self):
         root = mock.MagicMock()
         root.winfo_fpixels.return_value = 144
         self.assertAlmostEqual(sticky_window.dpi_scale(root), 2.0)
@@ -57,6 +80,32 @@ class DpiScalingTests(unittest.TestCase):
 
         root.winfo_fpixels.return_value = 400
         self.assertAlmostEqual(sticky_window.dpi_scale(root), 2.5)
+
+    def test_geometry_ratio_uses_pixels_per_inch(self):
+        root = mock.MagicMock()
+        root.winfo_fpixels.return_value = 144
+        self.assertAlmostEqual(sticky_window.dpi_ratio(root), 1.5)
+
+        root.winfo_fpixels.return_value = 96
+        self.assertAlmostEqual(sticky_window.dpi_ratio(root), 1.0)
+
+        root.winfo_fpixels.return_value = 96.0946
+        self.assertAlmostEqual(sticky_window.dpi_ratio(root), 1.001, places=3)
+
+    def test_run_passes_the_geometry_ratio_not_tk_scaling(self):
+        root = mock.MagicMock()
+        root.winfo_fpixels.return_value = 96.0946
+        fake_tk = mock.MagicMock()
+        fake_tk.Tk.return_value = root
+        old_state = dict(sticky_window._state)
+        self.addCleanup(sticky_window._state.update, old_state)
+        with mock.patch("sticky_window._load_tk"), \
+                mock.patch("sticky_window.tk", fake_tk), \
+                mock.patch("sticky_window._StickyWindow") as window_cls:
+            sticky_window._run(queue.Queue(), _Controller([]), {})
+
+        _, kwargs = window_cls.call_args
+        self.assertAlmostEqual(kwargs["dpi_factor"], 96.0946 / 96.0, places=3)
 
     def test_scaling_is_applied_to_tk(self):
         root = mock.MagicMock()
@@ -75,8 +124,8 @@ class DpiAwareLayoutTests(unittest.TestCase):
         controller = _Controller([])
         if config is not None:
             controller.get_config = lambda: dict(config)
-        with mock.patch("sticky_window.dpi_scale", return_value=factor):
-            measured_factor = sticky_window.dpi_scale(root)
+        with mock.patch("sticky_window.dpi_ratio", return_value=factor):
+            measured_factor = sticky_window.dpi_ratio(root)
             window = sticky_window._StickyWindow(
                 root, queue.Queue(), controller, {"transparency": 100},
                 dpi_factor=measured_factor,

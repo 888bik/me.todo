@@ -131,13 +131,36 @@ class TodoStoreTests(unittest.TestCase):
         self.assertTrue((self.dir / "todos.json.bak").exists())
         self.assertFalse((self.dir / "todos.json").exists())
 
-    def test_entries_without_text_are_dropped(self):
+    def test_two_corruptions_keep_the_first_good_backup(self):
+        good = store.new_todo("好数据")
+        store.save_todos(self.dir, [good])
+        store.save_todos(self.dir, [good, store.new_todo("更多")])
+        (self.dir / "todos.json").write_text("{broken 1", encoding="utf-8")
+        self.assertEqual(store.load_todos(self.dir), [])
+        store.save_todos(self.dir, [])
+        (self.dir / "todos.json").write_text("{broken 2", encoding="utf-8")
+        self.assertEqual(store.load_todos(self.dir), [])
+
+        found = False
+        for bak in self.dir.glob("todos.json*.bak"):
+            try:
+                data = json.loads(bak.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, list) and any(
+                isinstance(item, dict) and item.get("text") == "好数据" for item in data
+            ):
+                found = True
+        self.assertTrue(found, "最初的好数据应该仍在某个 .bak 里")
+
+    def test_blank_text_is_kept_with_a_placeholder(self):
         payload = [{"id": "a", "text": "ok"}, {"id": "b", "text": ""}, "junk"]
         (self.dir / "todos.json").write_text(json.dumps(payload), encoding="utf-8")
 
         loaded = store.load_todos(self.dir)
 
-        self.assertEqual([todo["id"] for todo in loaded], ["a"])
+        self.assertEqual([todo["id"] for todo in loaded], ["a", "b"])
+        self.assertEqual(loaded[1]["text"], "未命名待办")
 
     def test_only_the_known_keys_are_saved(self):
         store.save_todos(self.dir, [{"id": "a", "text": "x", "extra": "drop me"}])
@@ -482,6 +505,31 @@ class NewFieldTests(unittest.TestCase):
         self.assertIsNone(todo["parent_id"])
         self.assertIsNone(todo["due_at"])
         self.assertEqual(todo["note"], "")
+
+    def test_bad_fields_are_cleaned_instead_of_dropping_the_todo(self):
+        payload = [
+            {"id": "good1", "text": "好1"},
+            {"id": "good2", "text": "好2"},
+            {"id": "good3", "text": "好3"},
+            {"id": "rnum", "text": "数字提醒", "remind_at": 123},
+            {"id": "rbool", "text": "布尔提醒", "remind_at": True},
+            {"id": "blank", "text": "   "},
+            {"text": "没 id"},
+            {"id": "", "text": "空 id"},
+        ]
+        (self.dir / "todos.json").write_text(json.dumps(payload), encoding="utf-8")
+
+        loaded = store.load_todos(self.dir)
+
+        self.assertEqual(len(loaded), 8)
+        by_id = {todo["id"]: todo for todo in loaded}
+        self.assertIsNone(by_id["rnum"]["remind_at"])
+        self.assertIsNone(by_id["rbool"]["remind_at"])
+        self.assertEqual(by_id["blank"]["text"], "未命名待办")
+        generated = [todo for todo in loaded if todo["text"] in ("没 id", "空 id")]
+        self.assertEqual(len(generated), 2)
+        self.assertEqual(len({todo["id"] for todo in generated}), 2)
+        self.assertTrue(all(todo["id"] for todo in generated))
 
     def test_nested_parent_is_dropped(self):
         raw = [

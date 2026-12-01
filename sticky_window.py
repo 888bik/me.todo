@@ -18,7 +18,7 @@ import sticky_window_theme as _theme
 from sticky_window_theme import *
 from sticky_window_theme import register_palette_module
 from sticky_window_utils import *
-from sticky_window_dpi import dpi_scale, _apply_dpi_scaling, _alpha_value
+from sticky_window_dpi import dpi_ratio, dpi_scale, _apply_dpi_scaling, _alpha_value
 from sticky_window_row import _TaskRow
 from sticky_window_details import _DetailsPanel, DetailsMixin
 from sticky_window_dialogs import _FontSettings, _ReminderPicker, _StatsDialog
@@ -164,8 +164,8 @@ def _ensure(controller, settings):
 def _run(commands, controller, settings):
     _load_tk()
     root = tk.Tk()
-    dpi_factor = _apply_dpi_scaling(root)
-    window = _StickyWindow(root, commands, controller, settings, dpi_factor=dpi_factor)
+    _apply_dpi_scaling(root)
+    window = _StickyWindow(root, commands, controller, settings, dpi_factor=dpi_ratio(root))
     _state["window"] = window
     _state["visible"] = False
     window._wake_command()
@@ -177,7 +177,8 @@ class _StickyWindow(DetailsMixin, NavMixin, ListMixin, CalendarMixin, LockMixin,
     def __init__(self, root, commands, controller, settings, dpi_factor=None):
         self.root = root
         try:
-            # The production entry point passes _apply_dpi_scaling()'s value.
+            # The production entry point passes dpi_ratio()'s value (pixels
+            # per inch); tk scaling is set separately by _apply_dpi_scaling.
             # Direct construction (used by tests and embedders) stays at the
             # unscaled baseline unless a factor is explicitly supplied.
             self._dpi_factor = max(1.0, min(2.5, float(
@@ -490,6 +491,22 @@ class _StickyWindow(DetailsMixin, NavMixin, ListMixin, CalendarMixin, LockMixin,
             return int(value)
         return min(int(value), max(1, screen))
 
+    def _clamp_position(self, x, y, width, height):
+        """Keep the window on the primary screen.
+
+        The saved position may predate a display change; without clamping
+        the note can restore fully off-screen. The saved values are left
+        alone, so re-attaching the display restores the old position.
+        """
+        try:
+            screen_w = int(self.root.winfo_screenwidth())
+            screen_h = int(self.root.winfo_screenheight())
+        except Exception:
+            return x, y
+        x = min(max(int(x), 0), max(0, screen_w - int(width)))
+        y = min(max(int(y), 0), max(0, screen_h - int(height)))
+        return x, y
+
     def _apply_size(self):
         # config.json stores logical pixels. Tk geometry and minsize use the
         # physical pixels of the current DPI-aware display.
@@ -509,6 +526,7 @@ class _StickyWindow(DetailsMixin, NavMixin, ListMixin, CalendarMixin, LockMixin,
         self.root.minsize(minimum_width, minimum_height)
         x, y = self.config.get("window_x"), self.config.get("window_y")
         if isinstance(x, int) and isinstance(y, int):
+            x, y = self._clamp_position(x, y, width, height)
             self.root.geometry("%dx%d+%d+%d" % (width, height, x, y))
         else:
             self.root.geometry("%dx%d" % (width, height))

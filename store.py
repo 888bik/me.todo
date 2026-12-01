@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta
 TODO_KEYS = (
     "id", "text", "done", "created_at", "remind_at", "reminded", "repeat",
     "priority", "pinned", "tags", "parent_id", "note", "due_at", "completed_at", "repeat_base",
+    "spawned_id",
 )
 DEFAULT_CONFIG = {
     "window_x": None, "window_y": None,
@@ -106,6 +107,26 @@ def _path(data_dir, name):
     return os.path.join(str(data_dir), name)
 
 
+def _keep_good_copy(path):
+    """Keep one known-good copy of `path` as `path + ".bak"`.
+
+    Runs before a save replaces the live file, so the backup always holds
+    the last good state. A file that no longer parses is never copied over
+    the good backup.
+    """
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+        json.loads(data.decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return
+    try:
+        with open(path + ".bak", "wb") as handle:
+            handle.write(data)
+    except OSError:
+        pass
+
+
 def _atomic_write(path, payload):
     folder = os.path.dirname(path)
     if folder:
@@ -117,6 +138,7 @@ def _atomic_write(path, payload):
         with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=2)
             handle.write("\n")
+        _keep_good_copy(path)
         os.replace(temporary, path)
     finally:
         # Only remove our own temp file; a successful replace already moved it.
@@ -180,10 +202,56 @@ def save_config(data_dir, config):
 
 # ---- todos.json ----------------------------------------------------------------
 
-def _backup(path):
-    """A broken todos.json is kept as todos.json.bak and replaced by an empty list."""
+def _prune_backups(path, keep=5):
+    """Drop the oldest timestamped backups, keeping the newest `keep`."""
+    folder = os.path.dirname(path) or "."
+    base = os.path.basename(path)
     try:
-        os.replace(path, path + ".bak")
+        names = os.listdir(folder)
+    except OSError:
+        return
+    stamped = [
+        name for name in names
+        if name.startswith(base + ".") and name.endswith(".bak")
+        and name != base + ".bak"
+    ]
+    if len(stamped) <= keep:
+        return
+    stamped.sort(key=lambda name: os.path.getmtime(os.path.join(folder, name)))
+    for name in stamped[:-keep]:
+        try:
+            os.remove(os.path.join(folder, name))
+        except OSError:
+            pass
+
+
+def _backup(path):
+    """Move a broken file aside without evicting the last known-good backup.
+
+    ``path + ".bak"`` holds the last known-good copy (kept by
+    _atomic_write); a broken file goes to a timestamped name instead, so a
+    second failure cannot destroy the only good copy. When no backup exists
+    yet, the broken file itself becomes the ``.bak``.
+    """
+    bak = path + ".bak"
+    if os.path.exists(bak):
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        target = "%s.%s.bak" % (path, stamp)
+        count = 0
+        while os.path.exists(target):
+            count += 1
+            target = "%s.%s-%d.bak" % (path, stamp, count)
+        try:
+            os.replace(path, target)
+        except OSError:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        _prune_backups(path)
+        return
+    try:
+        os.replace(path, bak)
     except OSError:
         try:
             os.remove(path)
@@ -221,15 +289,17 @@ def normalize_repeat(value):
 def _clean(raw):
     if not isinstance(raw, dict):
         return None
+    # Bad fields are cleaned in place with a safe default; only a non-dict
+    # entry is dropped, so one bad field can no longer eat a whole todo.
     todo_id = raw.get("id")
-    text = raw.get("text")
     if not isinstance(todo_id, str) or not todo_id:
-        return None
+        todo_id = uuid.uuid4().hex
+    text = raw.get("text")
     if not isinstance(text, str) or not text.strip():
-        return None
+        text = "未命名待办"
     remind_at = raw.get("remind_at")
     if remind_at is not None and not isinstance(remind_at, str):
-        return None
+        remind_at = None
     remind_at = _normalize_reminder_time(remind_at, "remind_at")
     created = raw.get("created_at")
     parent = raw.get("parent_id")
@@ -254,6 +324,7 @@ def _clean(raw):
         "due_at": optional_time("due_at"),
         "completed_at": optional_time("completed_at"),
         "repeat_base": _normalize_reminder_time(optional_time("repeat_base"), "repeat_base"),
+        "spawned_id": raw.get("spawned_id") if isinstance(raw.get("spawned_id"), str) and raw.get("spawned_id") else None,
     }
 
 
@@ -273,10 +344,19 @@ def load_todos(data_dir):
         return []
 
     todos = []
+    dropped = 0
     for entry in raw:
         todo = _clean(entry)
         if todo is not None:
             todos.append(todo)
+        else:
+            dropped += 1
+    if dropped:
+        try:
+            import winshun
+            winshun.debug("me.todo: dropped %d invalid entries on load" % dropped)
+        except Exception:
+            pass
 
     # One subtask level only: the parent must exist and not be a child itself.
     ids = {todo["id"] for todo in todos}
@@ -312,6 +392,7 @@ def new_todo(text, remind_at=None, repeat=None, tags=None, priority=0, pinned=Fa
         "due_at": due_at if isinstance(due_at, str) else None,
         "completed_at": None,
         "repeat_base": remind_at if repeat else None,
+        "spawned_id": None,
     }
 
 
